@@ -117,7 +117,11 @@ export default defineComponent({
 
       const defaultEncyptionKey = this.$store.state.accounts.defaultEncryption;
       const encryption =
-        this.$store.state.accounts.encryption[defaultEncyptionKey];
+        this.$store.state.accounts.encryption.get(defaultEncyptionKey);
+      if (defaultEncyptionKey && !encryption?.getEncryptionStatus()) {
+        this.$store.commit("notification/alert", this.i18n.phrase_incorrect);
+        return;
+      }
 
       const entry = new OTPEntry(
         {

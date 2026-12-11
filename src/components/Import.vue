@@ -69,8 +69,9 @@ export default defineComponent({
         this.shouldShowPassphrase = true;
       }
 
-      // https://stackoverflow.com/a/56483156
-      return true;
+      // This listener does not send an asynchronous response. Keeping every
+      // message channel open can stall requests handled by the worker.
+      return false;
     });
   },
 });

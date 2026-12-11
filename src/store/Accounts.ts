@@ -78,6 +78,21 @@ export class Accounts implements Module {
         },
       },
       mutations: {
+        clearSecrets(state: AccountsState) {
+          for (const encryption of state.encryption.values()) {
+            encryption.updateEncryptionPassword("");
+          }
+          for (const entry of state.entries) {
+            entry.secret = null;
+            entry.code = "";
+          }
+          state.encryption.clear();
+          state.entries = [];
+          state.exportData = {};
+          state.exportEncData = {};
+          state.defaultEncryption = "";
+          state.shouldShowPassphrase = true;
+        },
         stopFilter(state: AccountsState) {
           state.filter = false;
         },

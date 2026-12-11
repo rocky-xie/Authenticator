@@ -560,5 +560,8 @@
   "permission_smart_autofill_sites": {
     "message": "Detect verification-code fields on websites for smart assisted filling.",
     "description": "Optional all-site permission description"
+  },
+  "cloud_backup_requires_encryption": {
+    "message": "請先設定加密密碼並解鎖帳戶。雲端備份僅允許上傳已加密的 OTP 金鑰。"
   }
 }

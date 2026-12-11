@@ -1,30 +1,19 @@
 <template>
   <div>
     <div>
-      <div class="text warning" v-show="!isEncrypted || !defaultEncryption">
-        {{ i18n.dropbox_risk }}
+      <div class="text warning" v-show="!defaultEncryption">
+        {{ i18n.cloud_backup_requires_encryption }}
       </div>
       <div v-show="backupToken">
         <div style="margin: 10px 0px 0px 20px; overflow-wrap: break-word">
           {{ i18n.account }} - {{ email }}
         </div>
       </div>
-      <a-select-input
-        v-show="!!defaultEncryption && backupToken"
-        :label="i18n.encrypted"
-        v-model="isEncrypted"
-      >
-        <option value="true">{{ i18n.yes }}</option>
-        <option value="false">{{ i18n.no }}</option>
-      </a-select-input>
       <a-button v-show="backupToken" @click="backupLogout()">
         {{ i18n.log_out }}
       </a-button>
       <a-button v-show="!backupToken" @click="getBackupToken()">
         {{ i18n.sign_in }}
-      </a-button>
-      <a-button v-show="!backupToken" @click="getBackupToken(true)">
-        {{ i18n.sign_in_business }}
       </a-button>
       <div class="text" v-show="!backupToken">
         <a
@@ -61,22 +50,6 @@ export default defineComponent({
     defaultEncryption: function () {
       return this.$store.state.accounts.defaultEncryption;
     },
-    isEncrypted: {
-      get(): boolean {
-        if (UserSettings.items.oneDriveEncrypted === null) {
-          this.$store.commit("backup/setEnc", { service, value: true });
-          UserSettings.items.oneDriveEncrypted = true;
-          UserSettings.commitItems();
-          return true;
-        }
-        return this.$store.state.backup.driveEncrypted;
-      },
-      set(newValue: string) {
-        UserSettings.items.driveEncrypted = newValue === "true";
-        UserSettings.commitItems();
-        this.$store.commit("backup/setEnc", { service, value: newValue });
-      },
-    },
     backupToken: function () {
       return this.$store.state.backup.oneDriveToken;
     },
@@ -86,9 +59,7 @@ export default defineComponent({
       window.open(url, "_blank");
       return;
     },
-    getBackupToken(business?: boolean) {
-      UserSettings.items.oneDriveBusiness = Boolean(business);
-      UserSettings.commitItems();
+    getBackupToken() {
       chrome.runtime.sendMessage({ action: service });
     },
     async backupLogout() {
@@ -100,9 +71,13 @@ export default defineComponent({
     },
     async backupUpload() {
       const oneDrive = new OneDrive();
-      const response = await oneDrive.upload(
-        this.$store.state.accounts.encryption,
-      );
+      const response = await oneDrive
+        .upload(
+          this.$store.state.accounts.encryption.get(
+            this.$store.state.accounts.defaultEncryption,
+          ),
+        )
+        .catch(() => false);
       if (response === true) {
         this.$store.commit("notification/alert", this.i18n.updateSuccess);
       } else if (UserSettings.items.oneDriveRevoked === true) {

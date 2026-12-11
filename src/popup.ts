@@ -17,13 +17,13 @@ import { Notification } from "./store/Notification";
 import { Qr } from "./store/Qr";
 import { Advisor } from "./store/Advisor";
 import { Dropbox, Drive, OneDrive } from "./models/backup";
-import { syncTimeWithGoogle } from "./syncTime";
 import { StorageLocation, UserSettings } from "./models/settings";
 
 async function migrateLocalStorageToBrowserStorage() {
   if (localStorage.length > 0) {
     const location =
-      (localStorage.storageLocation as StorageLocation) || StorageLocation.Sync;
+      (localStorage.storageLocation as StorageLocation) ||
+      StorageLocation.Local;
     await UserSettings.convertFromLocalStorage(localStorage, location);
     localStorage.clear();
   }
@@ -57,6 +57,15 @@ async function init() {
 
   // Render
   const instance = app.use(store).mount("#authenticator");
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message.action === "sessionLocked") {
+      store.commit("accounts/clearSecrets");
+      store.commit("qr/setQr", "");
+      app.unmount();
+      // Reload also discards backup Blob URLs and component-local copies.
+      window.location.reload();
+    }
+  });
   store.commit("accounts/updateCodes");
   setInterval(() => store.commit("accounts/updateCodes"), 1000);
 
@@ -173,16 +182,6 @@ async function init() {
       });
     }
   }
-
-  // TODO: give an option for this
-  chrome.permissions.contains(
-    { origins: ["https://www.google.com/"] },
-    (hasPermission) => {
-      if (hasPermission) {
-        syncTimeWithGoogle();
-      }
-    },
-  );
 }
 
 init();

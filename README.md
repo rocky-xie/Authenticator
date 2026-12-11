@@ -45,6 +45,8 @@ Chrome 安装：打开 `chrome://extensions`，启用“开发者模式”，选
 2. 多个账户可用时先选择账户。
 3. 插件只填入内容，不发送 Enter、不点击按钮、不提交表单。
 
+自动填充只支持 HTTPS 顶层页面，不根据网页标题匹配账户；无匹配时不会列出其他账户。常用服务使用固定域名匹配。其他服务可将发行方填写为 `服务名::登录域名`（例如 `Example::login.example.com`）以明确绑定域名。Microsoft 共享登录页仅匹配 Microsoft 等明确的发行方名称；组织自定义发行方需要绑定实际登录域名。
+
 以下 Microsoft 登录域名默认可用，不需要“所有网站”权限：
 
 - `login.microsoftonline.com`
@@ -81,6 +83,8 @@ Chrome 安装：打开 `chrome://extensions`，启用“开发者模式”，选
 
 如需启用云备份，请注册自己的 OAuth 应用并填写 `src/models/credentials.ts` 及对应 Manifest 配置。不要向仓库提交客户端密钥、访问令牌或刷新令牌。
 
+云备份必须先设置加密密码并解锁账户，不允许上传明文 OTP 密钥。OAuth 使用浏览器自身提供的回调地址，网页授权采用 state 和 PKCE 校验；配置应用时请注册当前浏览器的回调地址，并使用支持 PKCE 的公共客户端，不再使用 `authenticator.cc` 中转回调。OneDrive 只申请应用目录文件权限。
+
 ## 开发和验证
 
 ```bash
@@ -89,15 +93,21 @@ npx tsc --noEmit
 npm test
 npm audit
 npm run prod
+npm run test:security
 ```
 
 回归测试覆盖 RFC 4226/6238、Microsoft 365 OATH、时间边界、OTPAuth URI、GOST、加密入口和智能填充域名匹配。
 
+`test:security` 使用刚生成的 Chrome 生产构建和临时浏览器配置，验证无自动外联、加密账户填充、钓鱼页拦截和多窗口锁定。Linux 无桌面环境时可使用 `xvfb-run --auto-servernum npm run test:security`。测试中的网站响应由本地拦截提供，账户和密钥均为模拟数据。
+
 ## 安全与隐私
 
 - OTP 密钥、二维码解析和验证码生成均在本地完成。
+- 新安装默认使用本地存储；浏览器同步需要主动开启。已有同步设置会保留；启用同步时，数据会交给浏览器的同步服务，建议先设置加密密码。
 - 智能辅助填充页面脚本不会获得 OTP 密钥。
 - 加密账户未解锁时不会向页面提供验证码。
+- 手动锁定和自动锁定会清除已打开插件窗口和导入页中的解密数据。
+- 打开插件不再自动请求 Google 校时；只有手动点击校时功能时才向 Google 发送校时请求。云备份及其授权也会访问对应服务。
 - 生产包不包含测试页面或源码映射。
 - 不要在 Issue、日志或截图中公开密钥、二维码、恢复码、备份文件或密码。
 

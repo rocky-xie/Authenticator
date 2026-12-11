@@ -1,22 +1,14 @@
 <template>
   <div>
     <div>
-      <div class="text warning" v-show="!isEncrypted || !defaultEncryption">
-        {{ i18n.dropbox_risk }}
+      <div class="text warning" v-show="!defaultEncryption">
+        {{ i18n.cloud_backup_requires_encryption }}
       </div>
       <div v-show="backupToken">
         <div style="margin: 10px 0px 0px 20px; overflow-wrap: break-word">
           {{ i18n.account }} - {{ email }}
         </div>
       </div>
-      <a-select-input
-        v-show="!!defaultEncryption && backupToken"
-        :label="i18n.encrypted"
-        v-model="isEncrypted"
-      >
-        <option value="true">{{ i18n.yes }}</option>
-        <option value="false">{{ i18n.no }}</option>
-      </a-select-input>
       <a-button v-show="backupToken" @click="backupLogout()">
         {{ i18n.log_out }}
       </a-button>
@@ -50,22 +42,6 @@ export default defineComponent({
     defaultEncryption: function () {
       return this.$store.state.accounts.defaultEncryption;
     },
-    isEncrypted: {
-      get(): boolean {
-        if (UserSettings.items[`${service}Encrypted`] === null) {
-          this.$store.commit("backup/setEnc", { service, value: true });
-          UserSettings.items[`${service}Encrypted`] = true;
-          UserSettings.commitItems();
-          return true;
-        }
-        return this.$store.state.backup.driveEncrypted;
-      },
-      set(newValue: string) {
-        UserSettings.items.driveEncrypted = newValue === "true";
-        UserSettings.commitItems();
-        this.$store.commit("backup/setEnc", { service, value: newValue });
-      },
-    },
     backupToken: function () {
       return this.$store.state.backup.driveToken;
     },
@@ -77,11 +53,7 @@ export default defineComponent({
     async backupLogout() {
       await new Promise((resolve: (value: boolean) => void) => {
         const xhr = new XMLHttpRequest();
-        xhr.open(
-          "POST",
-          "https://accounts.google.com/o/oauth2/revoke?token=" +
-            UserSettings.items.driveToken,
-        );
+        xhr.open("POST", "https://accounts.google.com/o/oauth2/revoke");
         xhr.onreadystatechange = () => {
           if (xhr.readyState === 4) {
             if (isChrome) {
@@ -97,17 +69,30 @@ export default defineComponent({
             return;
           }
         };
-        xhr.send();
+        xhr.setRequestHeader(
+          "Content-Type",
+          "application/x-www-form-urlencoded",
+        );
+        xhr.send(
+          new URLSearchParams({
+            token: UserSettings.items.driveToken || "",
+          }).toString(),
+        );
       });
-      UserSettings.removeItem("driveToken");
+      await UserSettings.removeItem("driveToken");
+      await UserSettings.removeItem("driveRefreshToken");
       this.$store.commit("backup/setToken", { service, value: false });
       this.$store.commit("style/hideInfo");
     },
     async backupUpload() {
       const drive = new Drive();
-      const response = await drive.upload(
-        this.$store.state.accounts.encryption,
-      );
+      const response = await drive
+        .upload(
+          this.$store.state.accounts.encryption.get(
+            this.$store.state.accounts.defaultEncryption,
+          ),
+        )
+        .catch(() => false);
       if (response === true) {
         this.$store.commit("notification/alert", this.i18n.updateSuccess);
       } else if (UserSettings.items.driveRevoked === true) {

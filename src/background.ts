@@ -19,6 +19,7 @@ import {
 import { CodeState, OTPType } from "./models/otp";
 
 import { getOTPAuthPerLineFromOPTAuthMigration } from "./models/migration";
+import { createOAuthRequest, getOAuthCode } from "./models/oauth";
 import { isChrome, isFirefox } from "./browser";
 import { UserSettings } from "./models/settings";
 import { parseOTPAuthURI } from "./models/otpauth-uri";
@@ -45,6 +46,22 @@ async function handleRuntimeMessage(
   }
   if (message.action === "getSmartAutofillCode") {
     return getSmartAutofillCode(sender, String(message.hash || ""));
+  }
+  if (message.action === "isSmartAutofillEnabled") {
+    await UserSettings.updateItems();
+    return UserSettings.items.smartAutofill === true;
+  }
+  // Content scripts may only request codes for their own page or finish an
+  // explicitly initiated scan. They cannot change locks, keys or permissions.
+  const isExtensionPage = sender.url?.startsWith(chrome.runtime.getURL(""));
+  if (!isExtensionPage && !["getCapture", "getTotp"].includes(message.action)) {
+    return false;
+  }
+  if (
+    !isExtensionPage &&
+    (!sender.tab || sender.tab.id !== contentTab?.id || sender.frameId !== 0)
+  ) {
+    return false;
   }
   if (message.action === "configureSmartAutofill") {
     return configureSmartAutofill(message.enabled === true);
@@ -77,9 +94,9 @@ async function handleRuntimeMessage(
     chrome.alarms.clear("autolock");
     setAutolock();
   } else if (["dropbox", "drive", "onedrive"].indexOf(message.action) > -1) {
-    getBackupToken(message.action);
+    return getBackupToken(message.action as "dropbox" | "drive" | "onedrive");
   } else if (message.action === "lock") {
-    chrome.storage.session.set({ cachedPassphrase: null, cachedKeyId: null });
+    await lockSession();
   } else if (message.action === "resetAutolock") {
     chrome.alarms.clear("autolock");
     setAutolock();
@@ -93,15 +110,25 @@ async function handleRuntimeMessage(
   return true;
 }
 
-chrome.alarms.onAlarm.addListener(() => {
-  chrome.storage.session.set({ cachedPassphrase: null, cachedKeyId: null });
+async function lockSession() {
+  await chrome.storage.session.set({
+    cachedPassphrase: null,
+    cachedKeyId: null,
+  });
+  await chrome.alarms.clear("autolock");
   if (contentTab && contentTab.id) {
-    chrome.tabs.sendMessage(contentTab.id, { action: "stopCapture" });
+    void chrome.tabs
+      .sendMessage(contentTab.id, { action: "stopCapture" })
+      .catch(() => {});
   }
-  chrome.runtime.sendMessage({ action: "stopImport" });
+  await chrome.runtime.sendMessage({ action: "sessionLocked" }).catch(() => {});
+  await chrome.runtime.sendMessage({ action: "stopImport" }).catch(() => {});
+}
 
-  // https://stackoverflow.com/a/56483156
-  return true;
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "autolock") {
+    void lockSession();
+  }
 });
 
 async function getCapture(tab: chrome.tabs.Tab) {
@@ -207,174 +234,89 @@ async function getTotp(text: string, silent = false) {
   }
 }
 
-function getBackupToken(service: string) {
-  if (isChrome && service === "drive") {
-    chrome.identity.getAuthToken(
-      {
-        interactive: true,
-        scopes: ["https://www.googleapis.com/auth/drive.file"],
-      },
-      (value) => {
-        if (!value) {
-          return false;
-        }
-        UserSettings.items.driveToken = value;
-        UserSettings.commitItems();
-        chrome.runtime.sendMessage({ action: "drivetoken", value });
-        return true;
-      },
-    );
-  } else {
-    let authUrl = "";
-    let redirUrl = "";
-    if (service === "dropbox") {
-      redirUrl = encodeURIComponent(chrome.identity.getRedirectURL());
-      authUrl =
-        "https://www.dropbox.com/oauth2/authorize?response_type=token&client_id=" +
-        getCredentials().dropbox.client_id +
-        "&redirect_uri=" +
-        redirUrl;
-    } else if (service === "drive") {
-      if (navigator.userAgent.indexOf("Edg") !== -1) {
-        redirUrl = encodeURIComponent("https://authenticator.cc/oauth-edge");
-      } else if (isFirefox) {
-        redirUrl = encodeURIComponent(chrome.identity.getRedirectURL());
-      } else {
-        redirUrl = encodeURIComponent("https://authenticator.cc/oauth");
-      }
-
-      authUrl =
-        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&client_id=" +
-        getCredentials().drive.client_id +
-        "&scope=https%3A//www.googleapis.com/auth/drive.file&prompt=consent&redirect_uri=" +
-        redirUrl;
-    } else if (service === "onedrive") {
-      redirUrl = encodeURIComponent(chrome.identity.getRedirectURL());
-      authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${
-        getCredentials().onedrive.client_id
-      }&response_type=code&redirect_uri=${redirUrl}&scope=https%3A%2F%2Fgraph.microsoft.com%2FFiles.ReadWrite${
-        UserSettings.items.oneDriveBusiness !== true ? ".AppFolder" : ""
-      }%20https%3A%2F%2Fgraph.microsoft.com%2FUser.Read%20offline_access&response_mode=query&prompt=consent`;
-    }
-    chrome.identity.launchWebAuthFlow(
-      { url: authUrl, interactive: true },
-      async (url) => {
-        if (!url) {
-          return;
-        }
-        let hashMatches = url.split("#");
-        if (service === "drive") {
-          hashMatches = url.slice(0, -1).split("?");
-        } else if (service === "onedrive") {
-          hashMatches = url.split("?");
-        }
-
-        if (hashMatches.length < 2) {
-          return;
-        }
-
-        const hash = hashMatches[1];
-
-        const resData = hash.split("&");
-        for (let i = 0; i < resData.length; i++) {
-          const kv = resData[i];
-          if (/^(.*?)=(.*?)$/.test(kv)) {
-            const kvMatches = kv.match(/^(.*?)=(.*?)$/);
-            if (!kvMatches) {
-              continue;
-            }
-            const key = kvMatches[1];
-            const value = kvMatches[2];
-            if (key === "access_token") {
-              if (service === "dropbox") {
-                UserSettings.items.dropboxToken = value;
-                UserSettings.commitItems();
-                uploadBackup("dropbox");
-                return;
-              }
-            } else if (key === "code") {
-              if (service === "drive") {
-                let success = false;
-
-                const response = await fetch(
-                  "https://www.googleapis.com/oauth2/v4/token?client_id=" +
-                    getCredentials().drive.client_id +
-                    "&client_secret=" +
-                    getCredentials().drive.client_secret +
-                    "&code=" +
-                    value +
-                    "&redirect_uri=" +
-                    redirUrl +
-                    "&grant_type=authorization_code",
-                  {
-                    method: "POST",
-                    headers: {
-                      Accept: "application/json",
-                      "Content-Type": "application/x-www-form-urlencoded",
-                    },
-                  },
-                );
-
-                try {
-                  const res = await response.json();
-
-                  if (res.error) {
-                    console.error(res.error_description);
-                  } else {
-                    UserSettings.items.driveToken = res.access_token;
-                    UserSettings.items.driveRefreshToken = res.refresh_token;
-                    UserSettings.commitItems();
-                    success = true;
-                  }
-                } catch (error) {
-                  console.error(error);
-                  throw error;
-                }
-
-                uploadBackup("drive");
-                return success;
-              } else if (service === "onedrive") {
-                // Need to trade code we got from launchWebAuthFlow for a
-                // token & refresh token
-                let success = false;
-
-                const response = await fetch(
-                  "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-                  {
-                    method: "POST",
-                    headers: {
-                      Accept: "application/json",
-                      "Content-Type": "application/x-www-form-urlencoded",
-                    },
-                  },
-                );
-
-                try {
-                  const res = await response.json();
-                  if (res.error) {
-                    console.error(res.error_description);
-                  } else {
-                    UserSettings.items.oneDriveToken = res.access_token;
-                    UserSettings.items.oneDriveRefreshToken = res.refresh_token;
-                    UserSettings.commitItems();
-                    success = true;
-                  }
-                } catch (error) {
-                  console.error(error);
-                  throw error;
-                }
-
-                uploadBackup("onedrive");
-                return success;
-              }
-            }
-          }
-        }
-
-        return;
-      },
-    );
+async function getBackupToken(service: "dropbox" | "drive" | "onedrive") {
+  const credentials = getCredentials()[service];
+  if (!credentials.client_id) {
+    return false;
   }
+  if (isChrome && service === "drive") {
+    const token = await chrome.identity.getAuthToken({
+      interactive: true,
+      scopes: ["https://www.googleapis.com/auth/drive.file"],
+    });
+    const value = typeof token === "string" ? token : token?.token;
+    if (!value) return false;
+    UserSettings.items.driveToken = value;
+    await UserSettings.commitItems();
+    await uploadBackup(service);
+    return true;
+  }
+
+  // Each browser provides its own redirect. Never send authorization codes
+  // through the former maintainer's website.
+  const redirectUri = chrome.identity.getRedirectURL();
+  const endpoints = {
+    dropbox: [
+      "https://www.dropbox.com/oauth2/authorize",
+      "https://api.dropboxapi.com/oauth2/token",
+      "",
+    ],
+    drive: [
+      "https://accounts.google.com/o/oauth2/v2/auth",
+      "https://www.googleapis.com/oauth2/v4/token",
+      "https://www.googleapis.com/auth/drive.file",
+    ],
+    onedrive: [
+      "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      "https://graph.microsoft.com/Files.ReadWrite.AppFolder https://graph.microsoft.com/User.Read offline_access",
+    ],
+  };
+  const [authorizeEndpoint, tokenEndpoint, scope] = endpoints[service];
+  const request = await createOAuthRequest(
+    authorizeEndpoint,
+    credentials.client_id,
+    redirectUri,
+    scope,
+  );
+  if (service === "drive") {
+    request.url.searchParams.set("access_type", "offline");
+    request.url.searchParams.set("prompt", "consent");
+  }
+  const callback = await chrome.identity.launchWebAuthFlow({
+    url: request.url.href,
+    interactive: true,
+  });
+  if (!callback) return false;
+  const code = getOAuthCode(callback, redirectUri, request.state);
+  const response = await fetch(tokenEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: credentials.client_id,
+      code,
+      code_verifier: request.verifier,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    }).toString(),
+    credentials: "omit",
+  });
+  if (!response.ok) return false;
+  const result = await response.json();
+  if (typeof result.access_token !== "string") return false;
+  await UserSettings.updateItems();
+  if (service === "dropbox") {
+    UserSettings.items.dropboxToken = result.access_token;
+  } else if (service === "drive") {
+    UserSettings.items.driveToken = result.access_token;
+    UserSettings.items.driveRefreshToken = result.refresh_token;
+  } else {
+    UserSettings.items.oneDriveToken = result.access_token;
+    UserSettings.items.oneDriveRefreshToken = result.refresh_token;
+  }
+  await UserSettings.commitItems();
+  await uploadBackup(service);
+  return true;
 }
 
 async function uploadBackup(service: string) {
@@ -575,7 +517,11 @@ async function getSmartAutofillCode(
     return { error: "missing" };
   }
 
+  const encryptedVault = await EntryStorage.hasEncryptionKey();
   const { cachedPassphrase = "", cachedKeyId = "" } = await getCachedSecrets();
+  if (encryptedVault && !cachedPassphrase) {
+    return { error: "locked" };
+  }
   entry.applyEncryption(
     new Encryption(cachedPassphrase || "", cachedKeyId || ""),
   );
@@ -596,12 +542,26 @@ async function getSmartAutofillContext(sender: chrome.runtime.MessageSender) {
   }
 
   const pageUrl = sender.url || sender.tab?.url || "";
-  if (!/^https?:\/\//i.test(pageUrl)) {
+  if (!sender.tab || sender.frameId !== 0 || !/^https:\/\//i.test(pageUrl)) {
     return { error: "missing" as const };
   }
 
-  const entries = (await EntryStorage.get()).filter(
-    (entry) => entry.type === OTPType.totp || entry.type === OTPType.hex,
+  const storedEntries = await EntryStorage.get();
+  const { cachedPassphrase = "", cachedKeyId = "" } = await getCachedSecrets();
+  if (
+    !cachedPassphrase &&
+    storedEntries.some((entry) => entry.secret === null)
+  ) {
+    return { error: "locked" as const };
+  }
+  const encryption = new Encryption(cachedPassphrase || "", cachedKeyId || "");
+  for (const entry of storedEntries) {
+    entry.applyEncryption(encryption);
+  }
+  const entries = storedEntries.filter(
+    (entry) =>
+      entry.secret !== null &&
+      (entry.type === OTPType.totp || entry.type === OTPType.hex),
   );
   const title =
     sender.tab?.title?.replace(/[^a-z0-9]/gi, "").toLowerCase() || null;
@@ -610,13 +570,19 @@ async function getSmartAutofillContext(sender: chrome.runtime.MessageSender) {
     entries,
   );
 
-  // Shared identity pages (including Microsoft tenant login pages) cannot
-  // reliably reveal the tenant/issuer. When no issuer matches, let the user
-  // choose from their TOTP accounts without exposing any secret or code.
-  return { entries: matches && matches.length ? matches : entries };
+  return { entries: matches || [] };
 }
 
 async function configureSmartAutofill(enabled: boolean) {
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.id !== undefined) {
+      void chrome.tabs
+        .sendMessage(tab.id, {
+          action: "smartAutofillChanged",
+        })
+        .catch(() => {});
+    }
+  }
   if (!chrome.scripting?.registerContentScripts) {
     return false;
   }
@@ -648,7 +614,7 @@ async function configureSmartAutofill(enabled: boolean) {
       matches: SMART_AUTOFILL_ORIGINS,
       js: ["dist/smart-autofill.js"],
       runAt: "document_idle",
-      allFrames: true,
+      allFrames: false,
       persistAcrossSessions: true,
     },
   ]);
@@ -657,7 +623,7 @@ async function configureSmartAutofill(enabled: boolean) {
   if (tab && okToInjectContentScript(tab)) {
     try {
       await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
+        target: { tabId: tab.id },
         files: ["/dist/smart-autofill.js"],
       });
     } catch {
@@ -679,3 +645,9 @@ chrome.runtime.onStartup.addListener(() => {
   void restoreSmartAutofillRegistration();
 });
 void restoreSmartAutofillRegistration();
+
+// Only extension pages and the worker need access to stored accounts/tokens.
+// Content scripts receive narrowly scoped messages instead.
+for (const area of [chrome.storage.local, chrome.storage.sync]) {
+  void area.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+}

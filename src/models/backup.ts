@@ -3,6 +3,22 @@ import { Encryption } from "./encryption";
 import { UserSettings } from "./settings";
 import { EntryStorage } from "./storage";
 
+// Cloud storage must never receive plaintext OTP entries, regardless of old
+// per-provider preferences. Local file exports remain an explicit user action.
+export async function getEncryptedCloudBackup(encryption: Encryption) {
+  if (
+    !encryption?.getEncryptionStatus() ||
+    !(await EntryStorage.hasEncryptionKey())
+  ) {
+    return null;
+  }
+  return JSON.stringify(
+    await EntryStorage.backupGetExport(encryption, true),
+    null,
+    2,
+  );
+}
+
 export class Dropbox implements BackupProvider {
   private async getToken() {
     await UserSettings.updateItems();
@@ -12,16 +28,10 @@ export class Dropbox implements BackupProvider {
   async upload(encryption: Encryption) {
     await UserSettings.updateItems();
 
-    if (UserSettings.items.dropboxEncrypted === undefined) {
-      // Encrypt by default if user hasn't set yet
-      UserSettings.items.dropboxEncrypted = true;
-      UserSettings.commitItems();
+    const backup = await getEncryptedCloudBackup(encryption);
+    if (backup === null) {
+      return false;
     }
-    const exportData = await EntryStorage.backupGetExport(
-      encryption,
-      UserSettings.items.dropboxEncrypted === true,
-    );
-    const backup = JSON.stringify(exportData, null, 2);
 
     const url = "https://content.dropboxapi.com/2/files/upload";
     const token = await this.getToken();
@@ -198,15 +208,10 @@ export class Drive implements BackupProvider {
           reject: (reason: Error) => void,
         ) => {
           const xhr = new XMLHttpRequest();
-          xhr.open(
-            "POST",
-            "https://www.googleapis.com/oauth2/v4/token?client_id=" +
-              getCredentials().drive.client_id +
-              "&client_secret=" +
-              getCredentials().drive.client_secret +
-              "&refresh_token=" +
-              UserSettings.items.driveRefreshToken +
-              "&grant_type=refresh_token",
+          xhr.open("POST", "https://www.googleapis.com/oauth2/v4/token");
+          xhr.setRequestHeader(
+            "Content-Type",
+            "application/x-www-form-urlencoded",
           );
           xhr.setRequestHeader("Accept", "application/json");
           xhr.onreadystatechange = () => {
@@ -239,7 +244,13 @@ export class Drive implements BackupProvider {
             }
             return;
           };
-          xhr.send();
+          xhr.send(
+            new URLSearchParams({
+              client_id: getCredentials().drive.client_id,
+              refresh_token: UserSettings.items.driveRefreshToken || "",
+              grant_type: "refresh_token",
+            }).toString(),
+          );
         },
       );
     }
@@ -352,15 +363,10 @@ export class Drive implements BackupProvider {
 
   async upload(encryption: Encryption) {
     await UserSettings.updateItems();
-    if (UserSettings.items.driveEncrypted === undefined) {
-      UserSettings.items.driveEncrypted = true;
-      UserSettings.commitItems();
+    const backup = await getEncryptedCloudBackup(encryption);
+    if (backup === null) {
+      return false;
     }
-    const exportData = await EntryStorage.backupGetExport(
-      encryption,
-      UserSettings.items.driveEncrypted === true,
-    );
-    const backup = JSON.stringify(exportData, null, 2);
 
     const token = await this.getToken();
     if (!token) {
@@ -567,13 +573,13 @@ export class OneDrive implements BackupProvider {
           return;
         };
         xhr.send(
-          `client_id=${getCredentials().onedrive.client_id}&refresh_token=${
-            UserSettings.items.oneDriveRefreshToken
-          }&client_secret=${encodeURIComponent(
-            getCredentials().onedrive.client_secret,
-          )}&grant_type=refresh_token&scope=https%3A%2F%2Fgraph.microsoft.com%2FFiles.ReadWrite${
-            UserSettings.items.oneDriveBusiness !== true ? ".AppFolder" : ""
-          }%20https%3A%2F%2Fgraph.microsoft.com%2FUser.Read%20offline_access`,
+          new URLSearchParams({
+            client_id: getCredentials().onedrive.client_id,
+            refresh_token: UserSettings.items.oneDriveRefreshToken || "",
+            grant_type: "refresh_token",
+            scope:
+              "https://graph.microsoft.com/Files.ReadWrite.AppFolder https://graph.microsoft.com/User.Read offline_access",
+          }).toString(),
         );
       },
     );
@@ -581,14 +587,10 @@ export class OneDrive implements BackupProvider {
 
   async upload(encryption: Encryption) {
     await UserSettings.updateItems();
-    if (UserSettings.items.oneDriveEncrypted === undefined) {
-      UserSettings.items.oneDriveEncrypted = true;
+    const backup = await getEncryptedCloudBackup(encryption);
+    if (backup === null) {
+      return false;
     }
-    const exportData = await EntryStorage.backupGetExport(
-      encryption,
-      UserSettings.items.oneDriveEncrypted === true,
-    );
-    const backup = JSON.stringify(exportData, null, 2);
 
     const token = await this.getToken();
     if (!token) {

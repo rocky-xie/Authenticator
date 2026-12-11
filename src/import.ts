@@ -35,6 +35,18 @@ async function init() {
   app.config.globalProperties.$encryption = encryption;
 
   const instance = app.mount("#import");
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message.action === "sessionLocked") {
+      encryption.updateEncryptionPassword("");
+      for (const entry of entries) {
+        entry.secret = null;
+        entry.code = "";
+      }
+      entries.length = 0;
+      app.unmount();
+      window.location.reload();
+    }
+  });
 
   // Set title
   try {

@@ -41,8 +41,8 @@ export class BrowserStorage {
               } else if (amountLocal < amountSync && amountLocal === 0) {
                 UserSettings.items.storageLocation = StorageLocation.Sync;
               } else {
-                // Use default
-                UserSettings.items.storageLocation = StorageLocation.Sync;
+                // New installations must explicitly opt in to cloud sync.
+                UserSettings.items.storageLocation = StorageLocation.Local;
               }
               UserSettings.commitItems();
               resolve(UserSettings.items.storageLocation);
@@ -56,7 +56,7 @@ export class BrowserStorage {
       });
     } else {
       return new Promise((resolve) => {
-        resolve(UserSettings.items.storageLocation || StorageLocation.Sync);
+        resolve(UserSettings.items.storageLocation || StorageLocation.Local);
         return;
       });
     }
@@ -207,7 +207,7 @@ export class EntryStorage {
       secret = entry.secret;
     } else {
       secret = "";
-      console.warn("Invalid entry", entry);
+      console.warn("Invalid OTP entry");
     }
 
     let encrypted = entry.encryption?.getEncryptionStatus() || false;
@@ -275,7 +275,7 @@ export class EntryStorage {
         index: entry.index,
       };
     } else if (encrypted) {
-      console.error("Could not encrypt malformed entry: ", entry);
+      throw new Error("Could not encrypt malformed OTP entry");
     }
 
     return storageItem;
@@ -388,6 +388,12 @@ export class EntryStorage {
       // TODO: fix this
       if (entry.dataType === "EncOTPStorage") {
         continue;
+      }
+
+      // An encryption preference is not proof that the stored entry is
+      // encrypted. Never let a cloud backup silently contain raw secrets.
+      if (encrypted && !entry.encrypted) {
+        throw new Error("Cloud backup requires encrypted accounts");
       }
 
       // remove unnecessary fields

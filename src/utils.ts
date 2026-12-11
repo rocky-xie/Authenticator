@@ -28,6 +28,9 @@ export function getSiteNameFromUrl(title: string | null, url: string | null) {
   }
 
   const urlParser = new URL(url);
+  if (urlParser.protocol !== "https:") {
+    return [null, null, null];
+  }
   const hostname = urlParser.hostname; // it's always lower case
 
   // try to parse name from hostname
@@ -118,9 +121,15 @@ function isMatchedEntry(
     return false;
   }
 
-  const siteTitle = siteName[0] || "";
-  const siteNameFromHost = siteName[1] || "";
   const siteHost = siteName[2] || "";
+
+  if (issuerHostMatches.length > 1) {
+    const allowedHost = issuerHostMatches[1].trim().toLowerCase();
+    return Boolean(
+      allowedHost &&
+      (siteHost === allowedHost || siteHost.endsWith(`.${allowedHost}`)),
+    );
+  }
 
   // Microsoft hosts are shared by every tenant, so the hostname itself does
   // not contain the issuer from a user's QR code. Treat the well-known global
@@ -135,27 +144,30 @@ function isMatchedEntry(
       "entra",
       "live",
     ];
-    if (microsoftIssuerAliases.some((alias) => issuer.indexOf(alias) !== -1)) {
+    const microsoftIssuer = issuerHostMatches[0]
+      .split(":")[0]
+      .replace(/[^0-9a-z]/gi, "")
+      .toLowerCase();
+    if (microsoftIssuerAliases.includes(microsoftIssuer)) {
       return true;
     }
   }
 
-  if (issuerHostMatches.length > 1) {
-    if (siteHost && siteHost.indexOf(issuerHostMatches[1]) !== -1) {
-      return true;
-    }
-  }
-  // site title should be more detailed
-  // so we use siteTitle.indexOf(issuer)
-  if (siteTitle && siteTitle.indexOf(issuer) !== -1) {
-    return true;
-  }
-
-  if (siteNameFromHost && issuer.indexOf(siteNameFromHost) !== -1) {
-    return true;
-  }
-
-  return false;
+  // A page controls its title. Only exact issuer/domain matches may suggest
+  // a code; unfamiliar domains need an explicit issuer::hostname binding.
+  const knownHosts: Record<string, string[]> = {
+    github: ["github.com"],
+    google: ["accounts.google.com"],
+    dropbox: ["dropbox.com"],
+    amazon: ["amazon.com"],
+    facebook: ["facebook.com"],
+  };
+  const hosts = knownHosts[issuer] || [issuerHostMatches[0].toLowerCase()];
+  return hosts.some(
+    (host) =>
+      host.includes(".") &&
+      (siteHost === host || siteHost.endsWith(`.${host}`)),
+  );
 }
 
 export function isMicrosoftIdentityHost(hostname: string) {

@@ -560,5 +560,8 @@
   },
   "activate_auto_filter": {
     "message": "Warning: Smart filter loosely matches the domain name to an account. Always verify that you are on the correct website before entering a code!"
+  },
+  "cloud_backup_requires_encryption": {
+    "message": "Set an encryption password and unlock your accounts before backing up. Cloud backups always require encrypted OTP secrets."
   }
 }

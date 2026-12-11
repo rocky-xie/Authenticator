@@ -38,3 +38,7 @@ jobs:
           PUPPETEER_EXEC_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
       - name: Build production extensions
         run: npm run prod
+      - name: Verify security in an isolated browser
+        run: xvfb-run --auto-servernum npm run test:security
+        env:
+          PUPPETEER_EXEC_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}

@@ -121,6 +121,7 @@ async function runTests() {
     console.groupEnd();
   };
   printDisplayTests(display);
+  await browser.close();
   process.exit(failedTest ? 1 : 0);
 }
 

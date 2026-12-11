@@ -106,8 +106,8 @@ async function initialize() {
     start();
   }
 
-  chrome.storage.onChanged.addListener(async (changes) => {
-    if (!changes.UserSettings) {
+  chrome.runtime.onMessage.addListener(async (message) => {
+    if (message.action !== "smartAutofillChanged") {
       return;
     }
     enabled = await isEnabled();
@@ -126,22 +126,9 @@ async function initialize() {
 }
 
 async function isEnabled() {
-  const [local, sync] = await Promise.all([
-    chrome.storage.local.get("UserSettings"),
-    chrome.storage.sync.get("UserSettings"),
-  ]);
-  const localSettings = (local.UserSettings || {}) as {
-    storageLocation?: string;
-    smartAutofill?: boolean;
-  };
-  const syncSettings = (sync.UserSettings || {}) as {
-    smartAutofill?: boolean;
-  };
-  const settings =
-    localSettings.storageLocation === "sync"
-      ? { ...syncSettings, ...localSettings }
-      : localSettings;
-  return settings.smartAutofill === true;
+  return (
+    (await sendMessage<boolean>({ action: "isSmartAutofillEnabled" })) === true
+  );
 }
 
 function isOtpInput(input: HTMLInputElement) {
@@ -219,6 +206,9 @@ function createControl(input: HTMLInputElement) {
   button.addEventListener("click", async (event) => {
     event.preventDefault();
     event.stopPropagation();
+    if (!event.isTrusted) {
+      return;
+    }
     closeMenus(shadow);
     const response = await sendMessage<SmartAutofillResponse>({
       action: "getSmartAutofillCandidates",
@@ -294,6 +284,9 @@ function showCandidateMenu(
     item.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (!event.isTrusted) {
+        return;
+      }
       menu.remove();
       await fillCandidate(input, candidate.hash, shadow);
     });

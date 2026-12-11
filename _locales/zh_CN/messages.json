@@ -560,5 +560,8 @@
   },
   "activate_auto_filter": {
     "message": "Warning: Smart filter loosely matches the domain name to an account. Always verify that you are on the correct website before entering a code!"
+  },
+  "cloud_backup_requires_encryption": {
+    "message": "请先设置加密密码并解锁账户。云备份只允许上传已加密的 OTP 密钥。"
   }
 }
